@@ -24,6 +24,7 @@ from satim import (
     SatimConnectionError,
     SatimValidationError,
 )
+from satim.django.forms import RefundForm
 from satim.django.models import Payment, Refund, RefundError, reconcile
 from satim.django.signals import payment_paid
 from satim.fake import FakeSatim, Refusal
@@ -279,6 +280,31 @@ def test_a_refund_from_an_old_page_is_refused(shop: list[str], fake: FakeSatim) 
     with pytest.raises(RefundError, match="in the meantime"):
         same.refund(500)
     assert payment.refunds.count() == 1
+
+
+def test_a_refund_that_would_strand_less_than_50_dzd_is_refused(
+    shop: list[str], fake: FakeSatim
+) -> None:
+    payment = paid_payment(fake)
+    with pytest.raises(RefundError, match=r"Refund 1500\.00 DZD, or 1450\.00 DZD at most"):
+        payment.refund(1480)
+    assert payment.refunds.count() == 0
+    form = RefundForm({"amount": "1480", "left": "1500"}, payment=payment)
+    assert not form.is_valid()
+    assert "SATIM cannot refund less than 50 DZD later" in str(form.errors)
+    assert RefundForm({"amount": "1450", "left": "1500"}, payment=payment).is_valid()
+    payment.refund(1450)
+    assert payment.amount_left == Decimal(50)
+    payment.refund()
+    assert (payment.state, payment.amount_left) == (State.REFUNDED, Decimal(0))
+
+
+def test_less_than_100_dzd_can_only_be_refunded_in_full(shop: list[str], fake: FakeSatim) -> None:
+    payment = paid_payment(fake, amount=80)
+    with pytest.raises(RefundError, match=r"Refund 80\.00 DZD in full"):
+        payment.refund(50)
+    payment.refund()
+    assert (payment.state, payment.amount_left) == (State.REFUNDED, Decimal(0))
 
 
 def test_an_unpaid_payment_has_nothing_to_refund(shop: list[str]) -> None:
